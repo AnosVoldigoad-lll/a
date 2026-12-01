@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+from math import isclose
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -107,6 +108,9 @@ def build_report(metrics, assets, destination, repository=None):
     config = metrics["model"]
     mean = ", ".join(f"{x:.5f}" for x in config["mean"])
     std = ", ".join(f"{x:.5f}" for x in config["std"])
+    step_size = f"{metrics['alpha']:.6f}"
+    if isclose(metrics["alpha"], 2.5 * metrics["epsilon"] / metrics["steps"]):
+        step_size += " using the self-study rule 2.5 &times; epsilon / number of steps (Section 5.1)"
     story = []
 
     def add(value, style="BodyText"):
@@ -115,69 +119,68 @@ def build_report(metrics, assets, destination, repository=None):
 
     add("Sparse Adversarial Attacks<br/>with Grad-CAM and Learnable Masks", "Title")
     add("Graded Assignment 1   |   CIFAR-10 / clean ResNet-18", "Caption")
-    add("Evaluation protocol", "Heading2")
-    add(f"Our clean ResNet-18 uses a {config['stem']} stem and reaches <b>{metrics['clean_accuracy']:.2%}</b> "
-        f"clean top-1 accuracy ({denominator:,} / {metrics['clean_total']:,}). Every column in Table 1 uses the "
-        f"same {denominator:,} clean-correct test images. The model runs in evaluation mode with fixed weights. "
-        f"RGB normalization uses mean ({mean}) and standard deviation ({std}).")
+    add("Test setup", "Heading2")
+    add(f"The ResNet-18 with the {config['stem']} stem got <b>{metrics['clean_accuracy']:.2%}</b> "
+        f"on the clean test set ({denominator:,} out of {metrics['clean_total']:,} images). Table 1 uses only "
+        f"those {denominator:,} correctly classified images to calculate attack success rate (ASR). The model's "
+        f"weights stay fixed for all attacks. The RGB mean is ({mean}) and the standard deviation is ({std}).")
     if {"epoch", "val_size", "val_accuracy"} <= config.keys():
-        add(f"We trained the model from random weights and used {config['val_size']:,} held-out training images "
-            f"to pick a checkpoint. We used epoch {config['epoch']}, which scored {config['val_accuracy']:.2%} "
-            "on that validation split.")
-    add("A shared RGB mask selects 256 or 512 spatial positions at 25% and 50%, respectively. The pixel-space "
-        "perturbation is bounded by 2/255 per channel. The image is formed in [0, 1] and then normalized. "
-        "The implementation verifies the final mask, changed-pixel count, amplitude and image range before scoring.")
-    add("An untargeted attempt succeeds when the top-1 class differs from the true label y. A targeted attempt "
-        "succeeds when it equals t = (y + 1) mod 10. We maximize cross-entropy for y in the untargeted case and "
-        "minimize cross-entropy for t in the targeted case. Both fixed masks use identical PGD settings.")
-    add(f"All methods use {metrics['steps']} updates with step size {metrics['alpha']:.6f} and seed "
-        f"{metrics['seed']}. Methods share the initial random perturbation before masking. The initial "
-        "perturbation and every update are projected onto the intersection of the amplitude and pixel bounds.")
-    add("Table 1. Attack success rate and successes per clean-correct test cohort.", "Caption")
+        add(f"Training started from random weights. On the {config['val_size']:,} validation images held out "
+            f"from the training set, the best checkpoint was epoch {config['epoch']} at "
+            f"{config['val_accuracy']:.2%} accuracy.")
+    add("The 25% mask selects 256 pixels and the 50% mask selects 512. Each selected position is shared by "
+        "all three RGB channels, and each channel can change by at most 2/255. The attack changes pixels "
+        "in [0, 1] before the model applies normalization.")
+    add("The untargeted attack tries to change the predicted class by increasing the loss for the true label y. "
+        "The targeted attack tries to predict t = (y + 1) mod 10 by decreasing the loss for that class. "
+        "A prediction counts as a success only when it meets the corresponding rule.")
+    add(f"All methods share a random start (seed {metrics['seed']}) and use {metrics['steps']} updates. "
+        f"The step size is {step_size}. Each update stays within the 2/255 limit and the "
+        "valid pixel range. The code checks the final binary mask and pixel budget before scoring.")
+    add("Table 1. ASR for each setting, with the number of successful attacks in parentheses.", "Caption")
     story.append(result_table(assets / "asr.csv", styles))
     if repository:
         story.append(Spacer(1, 8))
         url = escape(repository, {'"': '&quot;'})
-        add(f'Code and commands are available in the <link href="{url}" color="#205a68">GitHub repository</link>.')
+        add(f'The <link href="{url}" color="#205a68">GitHub repository</link> has the code and the commands for both figures and Table 1.')
 
     story.append(PageBreak())
     add("Part A. Fixed Grad-CAM and random masks", "Heading1")
-    layer_reason = (" With the standard stem, layer4 is 1 x 1 on CIFAR-10, so we take Grad-CAM from "
-                    "a layer that retains spatial variation.") if config["stem"] == "standard" else ""
-    add(f"We compute Grad-CAM on <b>{metrics['cam_layer']}</b>, which has an observed {cam_size} output. Higher "
-        "Grad-CAM values mark spatial evidence for the chosen logit. We use y to identify evidence supporting "
-        "the current correct decision in the untargeted mode and t to identify evidence for the requested class "
-        "in the targeted mode. In each case we spatially average the logit gradients, weight the feature maps, "
-        f"apply ReLU, resize bilinearly to 32 x 32 and take the top k pixels.{layer_reason}")
-    add(f"A seeded random permutation selects the random baseline and resolves tied CAM scores. The CAM was "
-        f"constant for {constants['untargeted']:,} untargeted maps and {constants['targeted']:,} targeted maps. "
-        "On those inputs, the tied ranking gives the same mask as the matched random baseline.")
+    layer_reason = (" With this stem, layer4 is only 1 x 1, so it cannot tell us where to place the mask."
+                    if config["stem"] == "standard" else "")
+    add(f"Grad-CAM uses <b>{metrics['cam_layer']}</b>, which gives a {cam_size} feature map.{layer_reason} "
+        "The untargeted map uses the true class logit because the attack tries to disrupt the current correct "
+        "prediction. The targeted map uses the target logit because that class needs to win. The average "
+        "gradient gives a weight for each feature map. After summing the weighted maps and applying ReLU, "
+        "the heatmap is resized to 32 x 32 with bilinear interpolation. The k highest scores form the mask.")
+    add(f"The same random order builds the baseline mask and breaks tied heatmap scores. There were "
+        f"{constants['untargeted']:,} constant untargeted maps and {constants['targeted']:,} constant targeted "
+        "maps. A constant heatmap makes every score tie, so the mask matches the random baseline on that image.")
     picture_width = 468
     story.append(Image(str(assets / "gradcam.png"), width=picture_width, height=picture_width * 8.4 / 10.2))
     add("Figure 1. First five clean-correct test images in dataset order. Heatmaps are scaled per image for display. "
         "White mask pixels are eligible to change.", "Caption")
     cam_vs_random = differences("gradcam", "random")
-    cam_answer = "Grad-CAM beat the random mask in all four settings. " if min(cam_vs_random) > 0 else ""
     u25, u50, t25, t50 = cam_vs_random
-    add(f"<b>Does Grad-CAM help?</b> {cam_answer}At 25% and 50%, its untargeted ASR changed by {u25:+.2f} and "
-        f"{u50:+.2f} percentage points relative to random. For the targeted attack the differences were {t25:+.2f} "
-        f"and {t50:+.2f} points. We used the target logit because the targeted attack has to make one specific class win.")
+    cam_answer = "Grad-CAM beat the random mask in all four settings. " if min(cam_vs_random) > 0 else ""
+    add(f"{cam_answer}At 25% and 50%, the untargeted gains were {u25:+.2f} and {u50:+.2f} percentage points. "
+        f"The corresponding targeted differences were {t25:+.2f} and {t50:+.2f} points.")
     cam_untargeted, cam_targeted = gain("gradcam")
     random_untargeted, random_targeted = gain("random")
-    add(f"<b>What changes at 50%?</b> Moving from 25% to 50% changed untargeted ASR by {cam_untargeted:+.2f} "
-        f"points with Grad-CAM and {random_untargeted:+.2f} with random masks. Targeted ASR changed by "
-        f"{cam_targeted:+.2f} and {random_targeted:+.2f} points, respectively.")
+    add(f"Going from 25% to 50% changed untargeted ASR by {cam_untargeted:+.2f} points for Grad-CAM and "
+        f"{random_untargeted:+.2f} points for random. For targeted attacks the changes were {cam_targeted:+.2f} "
+        f"and {random_targeted:+.2f} points, respectively. The higher budget keeps the same 2/255 limit per channel.")
 
     story.append(PageBreak())
     add("Part B. Jointly learned masks", "Heading1")
-    add(f"Each image gets its own 32 x 32 score grid and RGB perturbation. We apply sigmoid to the scores while "
-        f"optimizing, updating them with Adam (learning rate {metrics['mask_lr']:g}) and the perturbation with "
-        f"projected gradient sign steps. The objective penalizes the square of each mask's mean-weight deviation "
-        f"from k/1024 with coefficient {metrics['mass_penalty']:g}.")
-    add("We assign the same evenly spaced initial scores in either Grad-CAM rank order or random rank order. "
-        "The scores span logit(k/1024) plus or minus 0.5. Both runs share the initial perturbation, number of "
-        "steps and optimizer settings. After optimization, we select the k highest scores and recompute the prediction "
-        "using that hard binary mask and the final learned perturbation.")
+    add(f"Each image gets its own 32 x 32 grid of mask scores. During the attack, sigmoid turns those scores "
+        f"into pixel weights between 0 and 1. Adam updates the scores at a learning rate of {metrics['mask_lr']:g}, "
+        f"and projected gradient sign steps update the RGB perturbation. A squared penalty with weight "
+        f"{metrics['mass_penalty']:g} keeps the mean mask weight close to k/1024.")
+    add("The two runs use the same starting scores, evenly spaced from logit(k/1024) minus 0.5 to "
+        "logit(k/1024) plus 0.5. One puts the highest scores at the highest Grad-CAM pixels. The other assigns "
+        "them in random order. Both use the same initial perturbation and optimizer settings. At the end, only "
+        "the k highest scores are set to 1 and the prediction is made again with the resulting binary mask.")
     picture_width = 410
     story.append(Image(str(assets / "learned.png"), width=picture_width, height=picture_width * 6.4 / 7.8))
     add("Figure 2. Fixed Grad-CAM and both learned masks for the first three clean-correct test images, shown for "
@@ -185,19 +188,20 @@ def build_report(metrics, assets, destination, repository=None):
     learned_cam = differences("learned_gradcam", "gradcam")
     learned_random = differences("learned_random", "gradcam")
     learning_answer = "Both learned masks beat fixed Grad-CAM in every setting. " if min(learned_cam + learned_random) > 0 else ""
-    add(f"<b>Does learning help?</b> {learning_answer}At 50% untargeted, the ASR was "
+    add(f"{learning_answer}In the 50% untargeted setting, ASR was "
         f"{asr['gradcam', 'untargeted', 512]:.2%} with the fixed mask, "
         f"{asr['learned_random', 'untargeted', 512]:.2%} with random-start learning, and "
-        f"{asr['learned_gradcam', 'untargeted', 512]:.2%} with Grad-CAM-start learning. The masks in Figure 2 "
-        "show that learning can select pixels outside the main Grad-CAM regions.")
+        f"{asr['learned_gradcam', 'untargeted', 512]:.2%} with Grad-CAM-start learning. Figure 2 shows where "
+        "the learned masks add and remove pixels compared with the fixed mask.")
     init_changes = differences("learned_gradcam", "learned_random")
     init_answer = "Starting from Grad-CAM helped in all four settings. " if min(init_changes) > 0 else ""
-    add(f"<b>Does initialization help?</b> {init_answer}Relative to a random start, the change in ASR ranged from "
-        f"{min(init_changes):+.2f} to {max(init_changes):+.2f} percentage points. This comparison uses one checkpoint "
-        "and one seed.")
+    add(f"{init_answer}Compared with a random start, the ASR difference ranged from {min(init_changes):+.2f} "
+        f"to {max(init_changes):+.2f} percentage points. The comparison uses one checkpoint and one seed.")
     if all(0 < start_gain < learning_gain for start_gain, learning_gain in zip(init_changes, learned_random)):
         add("In each setting, learning the mask gave a bigger improvement than changing the initialization.")
     add("References", "Heading2")
+    add("Coskuner et al. Self-Study Assignment 3: Adversarial Training, PGD-10 and Common Corruptions. "
+        "EE 48012 / 58012, 2026.", "Caption")
     add("Selvaraju et al. Grad-CAM. ICCV, 2017. Madry et al. Towards Deep Learning Models Resistant to Adversarial "
         "Attacks. ICLR, 2018. Krizhevsky. Learning Multiple Layers of Features from Tiny Images, 2009.", "Caption")
 

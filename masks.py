@@ -40,10 +40,10 @@ def gradcam(model, layer, images, classes):
 
 
 def spatial_order(heatmap, tie_order):
-    """Rank each image's pixels by decreasing CAM score with seeded tie-breaking."""
-    sorted_in_tie_order = heatmap.flatten(1).gather(1, tie_order)
-    ranked = sorted_in_tie_order.argsort(dim=1, descending=True, stable=True)
-    return tie_order.gather(1, ranked)
+    """Sort pixels by CAM score, keeping the random order when scores tie."""
+    shuffled_scores = heatmap.flatten(1).gather(1, tie_order)
+    ranked_positions = shuffled_scores.argsort(dim=1, descending=True, stable=True)
+    return tie_order.gather(1, ranked_positions)
 
 
 def binary_mask(order, budget, height, width):
@@ -53,7 +53,7 @@ def binary_mask(order, budget, height, width):
 
 
 def initial_logits(order, budget, height, width):
-    """Use the same initial mask-logit distribution for CAM and random rankings."""
+    """Assign the same set of starting scores to whichever pixel ranking is given."""
     ratio = budget / (height * width)
     center = math.log(ratio / (1 - ratio))
     scores = torch.linspace(center + 0.5, center - 0.5, height * width, device=order.device)
@@ -62,7 +62,7 @@ def initial_logits(order, budget, height, width):
 
 
 def pixel_bounds(images, epsilon):
-    """Return the feasible per-channel perturbation interval for each pixel."""
+    """Find the allowed delta at each pixel under both the epsilon and image bounds."""
     return (-images).clamp_min(-epsilon), (1 - images).clamp_max(epsilon)
 
 
@@ -99,11 +99,13 @@ def learned_mask_pgd(model, images, labels, targeted, order, budget, start, *, s
         delta = delta.detach().requires_grad_(True)
         weights = scores.sigmoid()
         value = objective(model(images + weights * delta), labels, targeted)
-        penalty = (weights.mean(dim=(1, 2, 3)) - ratio).square().sum()
+        mean_weight = weights.mean(dim=(1, 2, 3))
+        penalty = (mean_weight - ratio).square().sum()
         delta_gradient, scores_gradient = torch.autograd.grad(value - mass_penalty * penalty, (delta, scores))
         scores.grad = scores_gradient
         optimizer.step()
         delta = (delta.detach() + alpha * delta_gradient.sign()).clamp(*bounds)
+    # Score the attack with the binary mask used at test time.
     ranked = scores.detach().flatten(1).argsort(dim=1, descending=True, stable=True)
     mask = binary_mask(ranked, budget, height, width)
     return images + mask * delta, mask

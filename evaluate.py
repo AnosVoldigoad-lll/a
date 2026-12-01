@@ -39,19 +39,19 @@ def clean_correct_indices(model, dataset, source_indices, device, args):
 
 
 def evaluate_batch(model, layer, images, labels, generator, args, methods):
-    """Run each method with paired random starts and enforce every final perturbation budget.
-
-    Returns the two CAMs, output geometry, predictions and masks indexed by condition.
-    """
+    """Return the CAMs, layer size, predictions and final masks for one batch."""
     target = (labels + 1) % 10
     heatmaps, resolution = gradcam(model, layer, images, (labels, target))
-    order_shape = (len(images), images.shape[-2] * images.shape[-1])
-    randomized = torch.rand(order_shape, generator=generator, device=images.device, dtype=torch.float64)
-    random_order = randomized.argsort(dim=1)
-    lower, upper = pixel_bounds(images, EPSILON)
+    height, width = images.shape[-2:]
+    random_scores = torch.rand((len(images), height * width), generator=generator,
+                               device=images.device, dtype=torch.float64)
+    random_order = random_scores.argsort(dim=1)
+    bounds = pixel_bounds(images, EPSILON)
+
+    # Every method starts with the same perturbation before its mask is applied.
     start = torch.rand(images.shape, generator=generator, device=images.device) * (2 * EPSILON) - EPSILON
-    start = start.clamp(lower, upper)
-    settings = {"steps": args.steps, "alpha": args.alpha, "bounds": (lower, upper)}
+    start = start.clamp(*bounds)
+    settings = {"steps": args.steps, "alpha": args.alpha, "bounds": bounds}
     predictions, final_masks = {}, {}
     for mode, class_labels, heatmap in zip(MODES, (labels, target), heatmaps):
         cam_order = spatial_order(heatmap, random_order)
@@ -65,7 +65,7 @@ def evaluate_batch(model, layer, images, labels, generator, args, methods):
                         mask_lr=args.mask_lr, mass_penalty=args.mass_penalty,
                     )
                 else:
-                    mask = binary_mask(order, budget, *images.shape[-2:])
+                    mask = binary_mask(order, budget, height, width)
                     perturbed = fixed_mask_pgd(model, images, class_labels, targeted, mask, start, **settings)
                 validate_perturbation(images, perturbed, mask, budget, EPSILON)
                 key = (method, mode, budget)
@@ -102,6 +102,8 @@ def run_sparse(model, dataset, cohort, device, args, metadata):
             )
             targets = (labels + 1) % 10
             indices = cohort[seen:seen + len(images)]
+            labels_for_csv = labels.tolist()
+            targets_for_csv = targets.tolist()
             selected = max(0, min(5 - seen, len(images)))
             if selected:
                 entries = {"images": images, "labels": labels, "targets": targets}
@@ -111,7 +113,7 @@ def run_sparse(model, dataset, cohort, device, args, metadata):
                 success = (pred == targets) if mode == "targeted" else (pred != labels)
                 hit_counts[key] += int(success.sum().item())
                 rows.writerows((idx, y, t, method, mode, budget, p, int(hit))
-                               for idx, y, t, p, hit in zip(indices, labels.tolist(), targets.tolist(),
+                               for idx, y, t, p, hit in zip(indices, labels_for_csv, targets_for_csv,
                                                              pred.tolist(), success.tolist()))
                 if selected:
                     suffix = "_".join(map(str, key))

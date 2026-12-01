@@ -1,13 +1,11 @@
-# a
+# Graded Assignment 1
 
-## Graded Assignment 1
+- [Read the PDF report](Graded_Assignment_1_Report.pdf)
+- [Download the complete experiment package](https://github.com/AnosVoldigoad-lll/a/releases/latest)
 
-- [Report PDF](Graded_Assignment_1_Report.pdf)
-- [Complete experiment package](https://github.com/AnosVoldigoad-lll/a/releases)
+Extract the release ZIP and run the commands below from the `Graded_Assignment_1` folder. The archive includes the trained checkpoint, raw predictions and figure inputs.
 
-Extract the release archive and run the commands below from its Graded_Assignment_1 folder. The archive includes the trained checkpoint, raw results and figure inputs.
-
-The benchmark compares fixed random, fixed Grad-CAM, and two learned spatial masks on our clean CIFAR-10 ResNet-18. The metric is attack success rate (ASR) over the images that the clean model classified correctly. This run has 8,669 eligible test images and 16 ASRs. The report is in `output/pdf/Graded_Assignment_1_Report.pdf`.
+Part A compares random and Grad-CAM masks on CIFAR-10. Part B learns the mask from each of those two starting points. The clean ResNet-18 classified 8,669 test images correctly. Those same images are used to measure attack success rate (ASR) in all 16 settings. The report is in `output/pdf/Graded_Assignment_1_Report.pdf`.
 
 ## Environment
 
@@ -55,5 +53,5 @@ python report_assets.py gradcam --run results/full --output results/assets/gradc
 python report_assets.py learned --run results/full --mode targeted --budget 512 --output results/assets/learned.png
 
 # Assemble the final report once the full run and all three assets exist.
-python make_report.py --run results/full --assets results/assets --output output/pdf/Graded_Assignment_1_Report.pdf
+python make_report.py --run results/full --assets results/assets --output output/pdf/Graded_Assignment_1_Report.pdf --repository https://github.com/AnosVoldigoad-lll/a
 ```
